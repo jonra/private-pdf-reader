@@ -2,7 +2,7 @@
 
 A Chrome / Edge extension that replaces the browser's built-in PDF viewer with a
 clean reader that runs entirely on your device. It has thumbnails, an outline,
-full-text search, signing and two themes. **Nothing is uploaded:** PDF.js and
+full-text search, text filling, signing and two themes. **Nothing is uploaded:** PDF.js and
 pdf-lib are bundled with the extension, and every PDF is processed in your browser.
 
 ## Features
@@ -10,7 +10,10 @@ pdf-lib are bundled with the extension, and every PDF is processed in your brows
 - **Auto-open:** links to `.pdf` files open in the reader instead of the default viewer.
 - **Continuous scrolling** with sharp rendering on high-DPI screens, plus zoom and fit-to-width.
 - **Sidebar** with page thumbnails, the document outline (bookmarks) and full-text search across every page.
-- **Sign documents:** draw a signature or type one in one of four handwriting fonts, place it on a page, drag and resize it, then save a flattened `…-signed.pdf`.
+- **Find in document:** a find box in the toolbar (`Ctrl/⌘+F`) highlights every match on the page; Enter / Shift+Enter step through them.
+- **Fill in text:** click **Text**, then click anywhere on a page (e.g. next to *Name:* or *Date:*) and type. Drag the handle to move, the green dot to resize.
+- **Download:** the **Download** button (`Ctrl/⌘+S`) saves the PDF with your text and signatures flattened in; with no changes it saves the original file untouched.
+- **Sign documents:** draw a signature or type one in one of four handwriting fonts, place it on a page, drag and resize it, then download a flattened `…-signed.pdf`.
 - **Themes:** switch between *Sprout* (light green) and *Parchment* (warm serif). Your choice is remembered.
 - **Open local files** with the toolbar button, by drag-and-drop, or through `file://` URLs.
 - **Private by design:** no remote code, no analytics, no network requests other than fetching the PDF you opened.

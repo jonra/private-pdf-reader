@@ -102,9 +102,30 @@ body{font:15px/1.5 var(--sans); background:var(--surface); color:var(--ink);
 #pages{padding:28px 0; display:flex; flex-direction:column; align-items:center; gap:20px}
 .page-wrap{position:relative; background:#fff; box-shadow:var(--shadow-lift); border-radius:var(--radius-md); overflow:hidden}
 .page-wrap canvas{display:block}
-.textLayer{position:absolute; inset:0; overflow:hidden; opacity:.25; line-height:1; text-align:initial; user-select:text;}
-.textLayer span{position:absolute; white-space:pre; cursor:text; transform-origin:0 0; color:transparent}
-.textLayer ::selection{background:var(--secondary)}
+.textLayer{position:absolute; inset:0; overflow:hidden; line-height:1; text-align:initial; user-select:text;
+  -webkit-text-size-adjust:none; forced-color-adjust:none; transform-origin:0 0; z-index:2}
+.textLayer span, .textLayer br{position:absolute; white-space:pre; cursor:text; transform-origin:0 0; color:transparent}
+.textLayer ::selection{background:color-mix(in srgb,var(--secondary) 35%,transparent)}
+.textLayer mark{background:rgba(255,200,0,.45); color:transparent; border-radius:2px; padding:0; margin:0}
+.textLayer mark.cur{background:rgba(255,120,0,.55); box-shadow:0 0 0 2px rgba(255,120,0,.55)}
+
+/* Text mode: clicking a page drops a text box */
+body.text-mode .page-wrap{cursor:text}
+body.text-mode .textLayer{pointer-events:none}
+.btn.active{border-color:var(--primary); color:var(--primary-dark); background:color-mix(in srgb,var(--primary) 12%,var(--bg))}
+
+/* Find bar */
+.findbar{display:flex; align-items:center; gap:2px; background:var(--surface); border:1px solid var(--border);
+  border-radius:var(--radius-lg); padding:0 4px 0 10px; height:36px; transition:.15s}
+.findbar:focus-within{border-color:var(--primary); box-shadow:0 0 0 3px color-mix(in srgb,var(--primary) 18%,transparent); background:var(--bg)}
+.find-ico{font-size:12px; opacity:.6}
+.findbar input{border:0; background:transparent; color:var(--ink); font:500 14px var(--sans); width:170px; padding:6px; outline:none}
+.find-count{color:var(--muted); font:600 12px var(--mono); white-space:nowrap; padding:0 4px}
+.find-count.none{color:var(--danger)}
+.find-nav{border:0; background:transparent; color:var(--ink); font:700 18px/1 var(--sans); width:26px; height:28px;
+  border-radius:6px; cursor:pointer}
+.find-nav:hover{background:var(--surface-2)}
+@media (max-width:1100px){ .findbar input{width:110px} }
 
 /* Empty state */
 .empty{flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center;
@@ -145,10 +166,26 @@ input[type=file]{display:none}
 .modal-hint{color:var(--muted); font-size:13px; margin-top:12px}
 
 /* Placed signature overlay */
-.sig-overlay{position:absolute; cursor:move; border:1.5px dashed transparent; z-index:6; border-radius:4px}
-.sig-overlay:hover{border-color:var(--primary)}
+.sig-overlay{position:absolute; cursor:move; outline:1.5px dashed transparent; z-index:6; border-radius:4px}
+.sig-overlay:hover{outline-color:var(--primary)}
 .sig-overlay img{width:100%; height:100%; display:block; pointer-events:none}
-.sig-overlay .resize{position:absolute; right:-7px; bottom:-7px; width:15px; height:15px; background:var(--primary);
+.annot .resize{position:absolute; right:-7px; bottom:-7px; width:15px; height:15px; background:var(--primary);
   border:2px solid #fff; border-radius:50%; cursor:nwse-resize; box-shadow:var(--shadow-sm)}
-.sig-overlay .del{position:absolute; left:-10px; top:-10px; width:19px; height:19px; background:var(--danger); color:#fff;
+.annot .del{position:absolute; left:-10px; top:-10px; width:19px; height:19px; background:var(--danger); color:#fff;
   border-radius:50%; font-size:13px; line-height:19px; text-align:center; cursor:pointer; font-weight:800}
+
+/* Placed text box */
+.txt-overlay{position:absolute; z-index:6}
+.txt-overlay .txt{font-family:Helvetica, Arial, sans-serif; line-height:1.2; color:#10131a; white-space:pre;
+  min-width:4px; min-height:1.2em; padding:0; margin:0; outline:1.5px dashed transparent; outline-offset:2px;
+  border-radius:2px; cursor:text}
+.txt-overlay:hover .txt{outline-color:color-mix(in srgb,var(--primary) 60%,transparent)}
+.txt-overlay .txt:focus{outline:1.5px solid var(--primary); background:color-mix(in srgb,var(--primary) 6%,transparent)}
+.txt-overlay .grip{position:absolute; left:-20px; top:50%; transform:translateY(-50%); width:16px; height:20px;
+  display:grid; place-items:center; font-size:12px; color:var(--muted); background:var(--bg); border:1px solid var(--border);
+  border-radius:4px; cursor:move; opacity:0; transition:opacity .12s; touch-action:none}
+.txt-overlay .del, .txt-overlay .resize{opacity:0; transition:opacity .12s}
+.txt-overlay .del{left:auto; right:-14px; top:-14px}
+.txt-overlay:hover .grip, .txt-overlay:hover .del, .txt-overlay:hover .resize,
+.txt-overlay:focus-within .grip, .txt-overlay:focus-within .del, .txt-overlay:focus-within .resize{opacity:1}
+.annot .resize{touch-action:none}

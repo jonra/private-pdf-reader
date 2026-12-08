@@ -21,8 +21,11 @@ To make it also open `file://…/something.pdf` from your disk:
 - **Toolbar icon:** opens a blank reader; drag-drop or **Open PDF**.
 - **Theme:** click **🎨** to switch between Sprout and Parchment (remembered).
 - **Sign:** **✍️ Sign** → draw or type → drop on the page → drag/resize →
-  **⬇ Save signed** downloads a flattened `…-signed.pdf`.
+  **⬇ Download** downloads a flattened `…-signed.pdf`.
 - **Search:** sidebar **Search** tab scans every page; click a result to jump.
+- **Find:** toolbar find box (`Ctrl/⌘+F`) highlights matches; Enter / Shift+Enter for next / previous.
+- **Text:** **𝐓 Text** → click on a page and type (Esc to stop). Drag the handle to move, the green dot to resize.
+- **Download:** **⬇ Download** (`Ctrl/⌘+S`) saves the PDF with text and signatures; unchanged files download as-is.
 
 ## How it works
 - `background.js` registers a `declarativeNetRequest` rule that redirects PDF

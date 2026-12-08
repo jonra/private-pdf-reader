@@ -9,7 +9,11 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = inExt
 let pdfDoc = null, scale = 1.0, baseFitScale = null;
 const pageEls = {};
 let textCache = {}, currentPage = 1;
-let originalBytes = null, placedSigs = [];
+let originalBytes = null, docName = "document.pdf";
+// Everything the user placed on the pages (signatures and text boxes).
+// Positions and sizes are in page units at scale 1 (PDF points, origin top-left),
+// so they survive zooming and resizing.
+let annots = [];
 
 const el = id => document.getElementById(id);
 const viewer = el("viewer"), pagesEl = el("pages"), emptyEl = el("empty"), loadbar = el("loadbar");
@@ -48,14 +52,17 @@ function progress(p){ loadbar.style.width = (p*100)+"%"; if(p>=1) setTimeout(()=
 
 async function loadArrayBuffer(buf, name){
   originalBytes = buf.slice(0);
-  placedSigs = [];
-  el("saveBtn").style.display = "none";
+  annots = [];
+  setTextMode(false);
   const task = pdfjsLib.getDocument({ data: buf });
   task.onProgress = ({loaded,total}) => { if(total) progress(0.3 + 0.5*(loaded/total)); };
   pdfDoc = await task.promise;
   textCache = {};
-  el("docTitle").textContent = name || "document.pdf";
+  clearFind();
+  docName = name || "document.pdf";
+  el("docTitle").textContent = docName;
   el("pageCount").textContent = pdfDoc.numPages;
+  el("saveBtn").style.display = "inline-flex";
   emptyEl.style.display = "none";
   pagesEl.style.display = "flex";
   baseFitScale = null;
@@ -105,13 +112,14 @@ async function buildPages(){
   if (baseFitScale === null) await computeFit();
   for (let n = 1; n <= pdfDoc.numPages; n++){
     const page = await pdfDoc.getPage(n);
-    const vp = page.getViewport({ scale: effScale() });
+    const vp1 = page.getViewport({ scale: 1 });
     const wrap = document.createElement("div");
     wrap.className = "page-wrap";
-    wrap.style.width = vp.width + "px"; wrap.style.height = vp.height + "px";
+    wrap.style.width = (vp1.width*effScale()) + "px"; wrap.style.height = (vp1.height*effScale()) + "px";
+    wrap.style.setProperty("--scale-factor", effScale());
     wrap.dataset.page = n;
     pagesEl.appendChild(wrap);
-    pageEls[n] = { wrap, rendered:false, renderScale:null };
+    pageEls[n] = { wrap, rendered:false, renderScale:null, renderPromise:null, textDivs:[], w1:vp1.width, h1:vp1.height };
   }
   observePages(); zlabel();
 }
@@ -128,39 +136,53 @@ function observePages(){
   Object.values(pageEls).forEach(p => io.observe(p.wrap));
 }
 
-async function renderPage(n){
+// Render a page once per scale. Concurrent callers share the same promise.
+function renderPage(n){
   const slot = pageEls[n];
-  if (!slot || (slot.rendered && slot.renderScale === effScale())) return;
-  const page = await pdfDoc.getPage(n);
-  const dpr = window.devicePixelRatio || 1;
-  const vp = page.getViewport({ scale: effScale() });
-  slot.wrap.style.width = vp.width + "px"; slot.wrap.style.height = vp.height + "px";
-  // keep any placed signatures, only clear rendered canvas/text
-  slot.wrap.querySelectorAll("canvas,.textLayer").forEach(e=>e.remove());
-
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.floor(vp.width * dpr); canvas.height = Math.floor(vp.height * dpr);
-  canvas.style.width = vp.width + "px"; canvas.style.height = vp.height + "px";
-  slot.wrap.insertBefore(canvas, slot.wrap.firstChild);
-  const ctx = canvas.getContext("2d"); ctx.scale(dpr, dpr);
-  await page.render({ canvasContext: ctx, viewport: vp }).promise;
-
-  const textContent = await page.getTextContent();
-  const tl = document.createElement("div");
-  tl.className = "textLayer"; tl.style.width = vp.width + "px"; tl.style.height = vp.height + "px";
-  slot.wrap.insertBefore(tl, canvas.nextSibling);
-  pdfjsLib.renderTextLayer({ textContent, container: tl, viewport: vp, textDivs: [] });
-  slot.rendered = true; slot.renderScale = effScale();
+  if (!slot) return Promise.resolve();
+  const s = effScale();
+  if (slot.renderScale === s && (slot.rendered || slot.renderPromise)) return slot.renderPromise || Promise.resolve();
+  slot.renderScale = s; slot.rendered = false;
+  const p = (async ()=>{
+    const page = await pdfDoc.getPage(n);
+    const dpr = window.devicePixelRatio || 1;
+    const vp = page.getViewport({ scale: s });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.floor(vp.width * dpr); canvas.height = Math.floor(vp.height * dpr);
+    canvas.style.width = vp.width + "px"; canvas.style.height = vp.height + "px";
+    const ctx = canvas.getContext("2d"); ctx.scale(dpr, dpr);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    const textContent = await page.getTextContent();
+    if (slot.renderScale !== s) return;            // zoom changed meanwhile; a newer render wins
+    // keep placed annotations, only swap rendered canvas/text
+    slot.wrap.querySelectorAll("canvas,.textLayer").forEach(e=>e.remove());
+    slot.wrap.insertBefore(canvas, slot.wrap.firstChild);
+    const tl = document.createElement("div");
+    tl.className = "textLayer";
+    tl.style.setProperty("--scale-factor", s);
+    slot.wrap.insertBefore(tl, canvas.nextSibling);
+    const textDivs = [];
+    await pdfjsLib.renderTextLayer({ textContentSource: textContent, container: tl, viewport: vp, textDivs }).promise;
+    if (slot.renderScale !== s) return;
+    slot.textDivs = textDivs;
+    slot.rendered = true;
+    highlightPage(n);
+  })();
+  slot.renderPromise = p;
+  p.finally(()=>{ if (slot.renderPromise === p) slot.renderPromise = null; });
+  return p;
 }
 
 // ================= ZOOM =================
-function setScale(s){ scale = Math.min(4, Math.max(0.25, s)); Object.values(pageEls).forEach(p => p.rendered=false); resizeWraps(); }
+function setScale(s){ scale = Math.min(4, Math.max(0.25, s)); resizeWraps(); }
 async function resizeWraps(){
-  for (let n=1;n<=pdfDoc.numPages;n++){
-    const page = await pdfDoc.getPage(n);
-    const vp = page.getViewport({ scale: effScale() });
-    pageEls[n].wrap.style.width = vp.width+"px"; pageEls[n].wrap.style.height = vp.height+"px";
+  const s = effScale();
+  for (const n in pageEls){
+    const p = pageEls[n];
+    p.wrap.style.width = (p.w1*s)+"px"; p.wrap.style.height = (p.h1*s)+"px";
+    p.wrap.style.setProperty("--scale-factor", s);
   }
+  annots.forEach(layoutAnnot);
   zlabel();
   Object.keys(pageEls).forEach(n=>{
     const r = pageEls[n].wrap.getBoundingClientRect();
@@ -234,39 +256,196 @@ async function buildOutline(){
 }
 
 // ================= SEARCH =================
-async function getPageText(n){
-  if (textCache[n] != null) return textCache[n];
+// Page text model: all text items joined with spaces, plus each item's range,
+// so a match can be mapped back to the text-layer spans that hold it.
+// Item order matches the textDivs pdf.js creates (one span per item with a `str`).
+async function getPageModel(n){
+  if (textCache[n]) return textCache[n];
   const page = await pdfDoc.getPage(n);
   const tc = await page.getTextContent();
-  return (textCache[n] = tc.items.map(i=>i.str).join(" "));
+  let text = ""; const items = [];
+  for (const it of tc.items){
+    if (it.str === undefined) continue;
+    if (items.length) text += " ";
+    items.push({ start:text.length, end:text.length + it.str.length });
+    text += it.str;
+  }
+  return (textCache[n] = { text, lower:text.toLowerCase(), items });
 }
+
+// Find state shared by the toolbar find bar and the sidebar Search tab
+let find = { q:"", matches:[], idx:-1 };
+
+async function computeMatches(q){
+  const ql = q.toLowerCase(), matches = [];
+  for (let n=1;n<=pdfDoc.numPages;n++){
+    const m = await getPageModel(n);
+    let i = m.lower.indexOf(ql);
+    while (i !== -1){ matches.push({ page:n, start:i, end:i+ql.length }); i = m.lower.indexOf(ql, i+ql.length); }
+  }
+  return matches;
+}
+
+let findRun = 0;
+async function runFind(q, opts={}){
+  q = (q||"").trim();
+  if (!pdfDoc || !q){ clearFind(); return; }
+  const run = ++findRun;
+  const matches = q === find.q ? find.matches : await computeMatches(q);
+  if (run !== findRun) return;                       // a newer search started
+  find = { q, matches, idx:-1 };
+  if (!matches.length){ updateFindCount(); refreshHighlights(); return; }
+  const fromPage = opts.page || currentPage;
+  let idx = matches.findIndex(m => m.page >= fromPage);
+  if (idx === -1) idx = 0;
+  await gotoMatch(idx);
+}
+function clearFind(){
+  findRun++;
+  find = { q:"", matches:[], idx:-1 };
+  updateFindCount(); refreshHighlights();
+}
+function updateFindCount(){
+  const c = el("findCount");
+  if (!find.q){ c.textContent = ""; c.classList.remove("none"); return; }
+  c.textContent = find.matches.length ? `${find.idx+1} of ${find.matches.length}` : "No matches";
+  c.classList.toggle("none", !find.matches.length);
+}
+async function gotoMatch(idx){
+  if (!find.matches.length) return;
+  find.idx = (idx + find.matches.length) % find.matches.length;
+  updateFindCount();
+  const m = find.matches[find.idx];
+  const slot = pageEls[m.page];
+  refreshHighlights();
+  slot.wrap.scrollIntoView({ block:"start" });          // makes the page render
+  await renderPage(m.page);
+  highlightPage(m.page);
+  const cur = slot.wrap.querySelector(".textLayer mark.cur");
+  if (cur) cur.scrollIntoView({ block:"center", inline:"nearest" });
+}
+function refreshHighlights(){ for (const n in pageEls) if (pageEls[n].rendered) highlightPage(+n); }
+
+// Wrap the matched parts of each text-layer span in <mark>. Built with text
+// nodes only, so PDF text is never parsed as HTML.
+function highlightPage(n){
+  const slot = pageEls[n]; if (!slot || !slot.textDivs.length) return;
+  const model = textCache[n];
+  slot.textDivs.forEach(d=>{ if (d.dataset.marked){ d.textContent = d.dataset.orig; delete d.dataset.marked; } });
+  if (!find.q || !model) return;
+  const pageMatches = find.matches.map((m,i)=>({...m, i})).filter(m=>m.page===n);
+  if (!pageMatches.length) return;
+  model.items.forEach((it, k)=>{
+    const div = slot.textDivs[k]; if (!div) return;
+    const ranges = [];
+    for (const m of pageMatches){
+      const s = Math.max(m.start, it.start), e = Math.min(m.end, it.end);
+      if (s < e) ranges.push({ s:s-it.start, e:e-it.start, cur:m.i===find.idx });
+    }
+    if (!ranges.length) return;
+    const str = div.textContent;
+    div.dataset.orig = str; div.dataset.marked = "1";
+    div.textContent = "";
+    let pos = 0;
+    for (const r of ranges){
+      if (r.s > pos) div.appendChild(document.createTextNode(str.slice(pos, r.s)));
+      const mk = document.createElement("mark");
+      if (r.cur) mk.className = "cur";
+      mk.textContent = str.slice(r.s, r.e);
+      div.appendChild(mk);
+      pos = r.e;
+    }
+    if (pos < str.length) div.appendChild(document.createTextNode(str.slice(pos)));
+  });
+}
+
+// Toolbar find bar
+const findInput = el("findInput");
+let findT;
+findInput.addEventListener("input", ()=>{ clearTimeout(findT); findT = setTimeout(()=>runFind(findInput.value), 250); });
+findInput.addEventListener("keydown", e=>{
+  if (e.key === "Enter"){
+    e.preventDefault(); clearTimeout(findT);
+    const q = findInput.value.trim();
+    if (q !== find.q) runFind(q); else gotoMatch(find.idx + (e.shiftKey ? -1 : 1));
+  } else if (e.key === "Escape"){ findInput.value = ""; clearFind(); findInput.blur(); }
+});
+el("findNext").onclick = ()=>{ if (findInput.value.trim() !== find.q) runFind(findInput.value); else gotoMatch(find.idx+1); };
+el("findPrev").onclick = ()=>{ if (findInput.value.trim() !== find.q) runFind(findInput.value); else gotoMatch(find.idx-1); };
+
+// Sidebar Search tab: per-page list of results
 el("searchInput").addEventListener("keydown", e=>{ if(e.key==="Enter") runSearch(); });
 async function runSearch(){
   const q = el("searchInput").value.trim(); const out = el("searchResults");
-  if (!pdfDoc){ out.innerHTML='<div class="hint">Open a PDF first.</div>'; return; }
-  if (!q){ out.innerHTML='<div class="hint">Type and press Enter to search all pages.</div>'; return; }
-  out.innerHTML = '<div class="hint">Searching…</div>';
-  const ql = q.toLowerCase(); const results = [];
-  for (let n=1;n<=pdfDoc.numPages;n++){
-    const text = await getPageText(n); const tl = text.toLowerCase();
-    let idx = tl.indexOf(ql), count=0, firstSnip=null;
-    while (idx !== -1){
-      count++;
-      if (!firstSnip){
-        const s = Math.max(0, idx-30), e = Math.min(text.length, idx+q.length+40);
-        firstSnip = text.slice(s,e).replace(new RegExp("("+q.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+")","ig"),"<mark>$1</mark>");
-      }
-      idx = tl.indexOf(ql, idx+ql.length);
-    }
-    if (count) results.push({n, count, snip:firstSnip});
-  }
-  if (!results.length){ out.innerHTML = `<div class="hint">No matches for “${q}”.</div>`; return; }
-  out.innerHTML = `<div class="hint">${results.reduce((a,r)=>a+r.count,0)} match(es) on ${results.length} page(s)</div>`;
-  results.forEach(r=>{
+  const hint = t => { out.innerHTML = ""; const d = document.createElement("div"); d.className = "hint"; d.textContent = t; out.appendChild(d); };
+  if (!pdfDoc){ hint("Open a PDF first."); return; }
+  if (!q){ hint("Type and press Enter to search all pages."); return; }
+  hint("Searching…");
+  const matches = await computeMatches(q);
+  if (!matches.length){ hint(`No matches for “${q}”.`); return; }
+  const byPage = new Map();
+  matches.forEach(m=>{ if (!byPage.has(m.page)) byPage.set(m.page, []); byPage.get(m.page).push(m); });
+  hint(`${matches.length} match(es) on ${byPage.size} page(s)`);
+  for (const [n, ms] of byPage){
+    const text = textCache[n].text, m = ms[0];
+    const s = Math.max(0, m.start-30), e = Math.min(text.length, m.end+40);
     const d = document.createElement("div"); d.className = "result";
-    d.innerHTML = `<span class="pg">p.${r.n}</span><span class="snip">…${r.snip}…</span>`;
-    d.onclick = ()=> gotoPage(r.n); out.appendChild(d);
-  });
+    const pg = document.createElement("span"); pg.className = "pg"; pg.textContent = "p."+n;
+    const snip = document.createElement("span"); snip.className = "snip";
+    snip.append("…"+text.slice(s, m.start));
+    const mk = document.createElement("mark"); mk.textContent = text.slice(m.start, m.end); snip.append(mk);
+    snip.append(text.slice(m.end, e)+"…");
+    d.append(pg, snip);
+    d.onclick = ()=>{ findInput.value = q; runFind(q, { page:n }); };
+    out.appendChild(d);
+  }
+}
+
+// ================= ANNOTATIONS (shared by signatures and text) =================
+function layoutAnnot(a){
+  const s = effScale(), st = a.el.style;
+  st.left = (a.x*s)+"px"; st.top = (a.y*s)+"px";
+  if (a.type === "sig"){ st.width = (a.w*s)+"px"; st.height = (a.h*s)+"px"; }
+  else a.el.querySelector(".txt").style.fontSize = (a.size*s)+"px";
+}
+function addAnnot(a){
+  const slot = pageEls[a.page];
+  a.el.classList.add("annot");
+  slot.wrap.appendChild(a.el);
+  annots.push(a);
+  layoutAnnot(a);
+  a.el.querySelector(".del").onclick = e=>{ e.stopPropagation(); removeAnnot(a); };
+  return a;
+}
+function removeAnnot(a){ a.el.remove(); annots = annots.filter(x=>x!==a); }
+
+// Drag from `handle` to move; drag the resize dot to resize (signatures) or change font size (text).
+function makeDraggable(a, handle){
+  let mode=null, sx,sy, ox,oy, ow,oh, osize, s;
+  const down = (e, m)=>{
+    mode = m; s = effScale();
+    sx=e.clientX; sy=e.clientY; ox=a.x; oy=a.y; ow=a.w; oh=a.h; osize=a.size;
+    if (a.type==="text"){ ow = a.el.offsetWidth / s; }
+    e.target.setPointerCapture(e.pointerId); e.preventDefault(); e.stopPropagation();
+  };
+  handle.addEventListener("pointerdown", e=>{ if (!e.target.closest(".del,.resize")) down(e, "move"); });
+  a.el.querySelector(".resize").addEventListener("pointerdown", e=> down(e, "resize"));
+  const move = e=>{
+    if(!mode) return;
+    const dx=(e.clientX-sx)/s, dy=(e.clientY-sy)/s, slot = pageEls[a.page];
+    if (mode==="move"){
+      const bw = a.el.offsetWidth/s, bh = a.el.offsetHeight/s;
+      a.x = Math.max(0, Math.min(slot.w1-bw, ox+dx));
+      a.y = Math.max(0, Math.min(slot.h1-bh, oy+dy));
+    } else if (a.type==="sig"){
+      const nw = Math.max(40/s, ow+dx); a.w = nw; a.h = nw*(oh/ow);
+    } else {
+      a.size = Math.max(5, Math.min(72, osize * Math.max(0.2, (ow+dx)/ow)));
+    }
+    layoutAnnot(a);
+  };
+  const up = ()=> mode=null;
+  [handle, a.el.querySelector(".resize")].forEach(h=>{ h.addEventListener("pointermove", move); h.addEventListener("pointerup", up); });
 }
 
 // ================= SIGNATURE =================
@@ -275,7 +454,7 @@ let sigTab = "draw", typeFont = "Sig Script";
 const famCSS = n => `"${n}", cursive`;
 // preload bundled signature fonts so the canvas can render them
 ["Sig Script","Sig Elegant","Sig Casual","Sig Classic"].forEach(n=>{ try{ document.fonts.load(`64px "${n}"`); }catch(_){} });
-el("signBtn").onclick = ()=>{ if (!pdfDoc){ alert("Open a PDF first."); return; } sigModal.classList.add("show"); setupSigPad(); };
+el("signBtn").onclick = ()=>{ if (!pdfDoc){ alert("Open a PDF first."); return; } setTextMode(false); sigModal.classList.add("show"); setupSigPad(); };
 el("sigCancel").onclick = ()=> sigModal.classList.remove("show");
 sigModal.addEventListener("click", e=>{ if(e.target===sigModal) sigModal.classList.remove("show"); });
 document.querySelectorAll("[data-sigtab]").forEach(t=>{
@@ -334,63 +513,159 @@ function placeSignature(dataURL, pageNum){
   const slot = pageEls[pageNum]; if(!slot) return;
   const img = new Image();
   img.onload = ()=>{
-    const wrapW = slot.wrap.clientWidth;
-    let w = Math.min(220, wrapW*0.4), h = w * (img.height/img.width);
+    const w = Math.min(220/effScale(), slot.w1*0.4), h = w * (img.height/img.width);
     const ov = document.createElement("div");
-    ov.className="sig-overlay"; ov.style.width=w+"px"; ov.style.height=h+"px";
-    ov.style.left=(wrapW*0.3)+"px"; ov.style.top=(slot.wrap.clientHeight*0.4)+"px";
-    ov.innerHTML = `<img src="${dataURL}"><div class="del">×</div><div class="resize"></div>`;
-    ov.dataset.src = dataURL;
-    slot.wrap.appendChild(ov);
-    const rec = { pageNum, el:ov }; placedSigs.push(rec);
-    el("saveBtn").style.display="inline-flex";
-    makeDraggable(ov, slot.wrap);
-    ov.querySelector(".del").onclick = (e)=>{ e.stopPropagation(); ov.remove(); placedSigs=placedSigs.filter(s=>s!==rec); if(!placedSigs.length) el("saveBtn").style.display="none"; };
+    ov.className = "sig-overlay";
+    const im = document.createElement("img"); im.src = dataURL;
+    const del = document.createElement("div"); del.className = "del"; del.textContent = "×"; del.title = "Remove";
+    const rs = document.createElement("div"); rs.className = "resize"; rs.title = "Drag to resize";
+    ov.append(im, del, rs);
+    const a = addAnnot({ type:"sig", page:pageNum, x:slot.w1*0.3, y:slot.h1*0.4, w, h, src:dataURL, el:ov });
+    makeDraggable(a, ov);
   };
   img.src = dataURL;
 }
-function makeDraggable(ov, wrap){
-  let mode=null, sx,sy, ox,oy, ow,oh;
-  ov.addEventListener("pointerdown", e=>{
-    if(e.target.classList.contains("del")) return;
-    mode = e.target.classList.contains("resize") ? "resize":"move";
-    sx=e.clientX; sy=e.clientY; ox=parseFloat(ov.style.left); oy=parseFloat(ov.style.top);
-    ow=ov.clientWidth; oh=ov.clientHeight; ov.setPointerCapture(e.pointerId); e.preventDefault();
-  });
-  ov.addEventListener("pointermove", e=>{
-    if(!mode) return; const dx=e.clientX-sx, dy=e.clientY-sy;
-    if(mode==="move"){
-      ov.style.left = Math.max(0, Math.min(wrap.clientWidth-ov.clientWidth, ox+dx))+"px";
-      ov.style.top  = Math.max(0, Math.min(wrap.clientHeight-ov.clientHeight, oy+dy))+"px";
-    } else { const ratio = oh/ow; let nw = Math.max(40, ow+dx); ov.style.width=nw+"px"; ov.style.height=(nw*ratio)+"px"; }
-  });
-  ov.addEventListener("pointerup", ()=> mode=null);
+
+// ================= TEXT =================
+const TEXT_SIZE = 11;                       // default font size in PDF points
+let textMode = false;
+function setTextMode(on){
+  textMode = on;
+  document.body.classList.toggle("text-mode", on);
+  el("textBtn").classList.toggle("active", on);
 }
-el("saveBtn").onclick = async ()=>{
-  if(!originalBytes || !placedSigs.length) return;
-  progress(0.2);
-  const { PDFDocument } = PDFLib;
+el("textBtn").onclick = ()=>{ if (!pdfDoc){ alert("Open a PDF first."); return; } setTextMode(!textMode); };
+
+// In text mode, a click on a page drops a text box there (mode stays on, so you
+// can fill several fields in a row; Esc or the Text button turns it off).
+pagesEl.addEventListener("pointerdown", e=>{
+  if (!textMode || e.button !== 0) return;
+  const wrap = e.target.closest(".page-wrap");
+  if (!wrap || e.target.closest(".annot")) return;
+  e.preventDefault();
+  const n = +wrap.dataset.page, r = wrap.getBoundingClientRect(), s = effScale();
+  const x = (e.clientX - r.left)/s, y = (e.clientY - r.top)/s - TEXT_SIZE*0.6;
+  placeText(n, x, Math.max(0, y));
+});
+
+function placeText(pageNum, x, y, value=""){
+  const ov = document.createElement("div");
+  ov.className = "txt-overlay";
+  const grip = document.createElement("div"); grip.className = "grip"; grip.title = "Drag to move"; grip.textContent = "⠿";
+  const txt = document.createElement("div"); txt.className = "txt"; txt.spellcheck = false;
+  try { txt.contentEditable = "plaintext-only"; } catch(_) { txt.contentEditable = "true"; }
+  if (txt.contentEditable !== "plaintext-only") txt.contentEditable = "true";
+  txt.textContent = value;
+  const del = document.createElement("div"); del.className = "del"; del.textContent = "×"; del.title = "Remove";
+  const rs = document.createElement("div"); rs.className = "resize"; rs.title = "Drag to change text size";
+  ov.append(grip, txt, del, rs);
+  const a = addAnnot({ type:"text", page:pageNum, x, y, size:TEXT_SIZE, el:ov });
+  makeDraggable(a, grip);
+  // paste as plain text even where plaintext-only isn't supported
+  txt.addEventListener("paste", e=>{ e.preventDefault(); document.execCommand("insertText", false, e.clipboardData.getData("text/plain")); });
+  txt.addEventListener("keydown", e=>{ if (e.key==="Escape"){ e.stopPropagation(); txt.blur(); } });
+  txt.addEventListener("blur", ()=>{ if (!annotText(a)) removeAnnot(a); });
+  txt.focus();
+  return a;
+}
+const annotText = a => (a.el.querySelector(".txt").innerText || "").replace(/ /g," ").replace(/\n+$/,"");
+
+// Distance from the top of a text line to its baseline, as a fraction of font size,
+// measured in the browser so the saved text sits where it was shown.
+let baselineRatio = null;
+function measureBaseline(){
+  if (baselineRatio != null) return baselineRatio;
+  const holder = document.createElement("div");
+  holder.className = "txt-overlay"; holder.style.cssText = "left:-9999px;top:0;visibility:hidden";
+  const box = document.createElement("div");
+  box.className = "txt"; box.style.fontSize = "100px";
+  box.textContent = "Hg";
+  const probe = document.createElement("span");
+  probe.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline";
+  box.appendChild(probe);
+  holder.appendChild(box);
+  document.body.appendChild(holder);
+  baselineRatio = (probe.getBoundingClientRect().top - box.getBoundingClientRect().top) / 100;
+  holder.remove();
+  return baselineRatio;
+}
+
+// Render a text box to PNG, for characters the standard PDF fonts can't encode.
+function textToPNG(a, text){
+  const k = 4, fs = a.size*k, lh = fs*1.2, lines = text.split("\n");
+  const c = document.createElement("canvas"), m = c.getContext("2d");
+  const font = `${fs}px Helvetica, Arial, sans-serif`;
+  m.font = font;
+  c.width = Math.ceil(Math.max(1, ...lines.map(l=>m.measureText(l).width))) + 2;
+  c.height = Math.ceil(lh*lines.length);
+  const ctx = c.getContext("2d"); ctx.font = font; ctx.fillStyle = "#10131a"; ctx.textBaseline = "alphabetic";
+  lines.forEach((l,i)=> ctx.fillText(l, 0, i*lh + measureBaseline()*fs));
+  return { url:c.toDataURL("image/png"), w:c.width/k, h:c.height/k };
+}
+
+// ================= SAVE / DOWNLOAD =================
+// Returns the bytes to download: the untouched original when nothing was added,
+// otherwise a copy with signatures and text drawn onto the pages.
+async function buildPdfBytes(){
+  const items = annots.filter(a => a.type==="sig" || annotText(a));
+  if (!items.length) return new Uint8Array(originalBytes);
+  const { PDFDocument, StandardFonts, rgb } = PDFLib;
   const doc = await PDFDocument.load(originalBytes);
   const pages = doc.getPages();
-  for (const sig of placedSigs){
-    const wrap = pageEls[sig.pageNum].wrap;
-    const wrapW = wrap.clientWidth, wrapH = wrap.clientHeight;
-    const page = pages[sig.pageNum-1]; const { width:pw, height:ph } = page.getSize();
-    const sxr = pw/wrapW, syr = ph/wrapH;
-    const left = parseFloat(sig.el.style.left), top = parseFloat(sig.el.style.top);
-    const w = sig.el.clientWidth, h = sig.el.clientHeight;
-    const pngBytes = await (await fetch(sig.el.dataset.src)).arrayBuffer();
-    const png = await doc.embedPng(pngBytes);
-    page.drawImage(png, { x:left*sxr, y:ph-(top+h)*syr, width:w*sxr, height:h*syr });
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const ink = rgb(0x10/255, 0x13/255, 0x1a/255);
+  for (const a of items){
+    const page = pages[a.page-1], slot = pageEls[a.page];
+    const box = page.getCropBox();
+    const rx = box.width/slot.w1, ry = box.height/slot.h1;
+    const X = u => box.x + u*rx, Y = u => box.y + box.height - u*ry;   // page units → PDF coords
+    const drawPng = async (url, x, y, w, h)=>{
+      const png = await doc.embedPng(await (await fetch(url)).arrayBuffer());
+      page.drawImage(png, { x:X(x), y:Y(y+h), width:w*rx, height:h*ry });
+    };
+    if (a.type === "sig"){ await drawPng(a.src, a.x, a.y, a.w, a.h); continue; }
+    const text = annotText(a);
+    try{
+      font.encodeText(text.replace(/\n/g,""));            // throws on characters Helvetica can't encode
+      page.drawText(text, { x:X(a.x), y:Y(a.y + measureBaseline()*a.size), size:a.size*rx,
+        font, color:ink, lineHeight:a.size*1.2*rx });
+    }catch(_){
+      const im = textToPNG(a, text);
+      await drawPng(im.url, a.x, a.y, im.w, im.h);
+    }
   }
-  progress(0.7);
-  const out = await doc.save();
-  const blob = new Blob([out], {type:"application/pdf"});
-  const a = document.createElement("a");
-  const base = (el("docTitle").textContent||"document").replace(/\.pdf$/i,"");
-  a.href = URL.createObjectURL(blob); a.download = base + "-signed.pdf"; a.click();
-  URL.revokeObjectURL(a.href); progress(1);
-};
+  return await doc.save();
+}
+function downloadName(){
+  const base = docName.replace(/\.pdf$/i,"");
+  if (annots.some(a=>a.type==="sig")) return base + "-signed.pdf";
+  if (annots.some(a=>a.type==="text" && annotText(a))) return base + "-filled.pdf";
+  return base + ".pdf";
+}
+async function downloadPdf(){
+  if (!originalBytes) return;
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  progress(0.2);
+  try{
+    const out = await buildPdfBytes();
+    progress(0.7);
+    const blob = new Blob([out], {type:"application/pdf"});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = downloadName(); a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href), 1000);
+  }catch(err){
+    alert("Couldn't save this PDF: " + (err.message || err));
+  }finally{ progress(1); }
+}
+el("saveBtn").onclick = downloadPdf;
+
+// ================= KEYBOARD =================
+document.addEventListener("keydown", e=>{
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.key.toLowerCase() === "f"){ e.preventDefault(); findInput.focus(); findInput.select(); }
+  else if (mod && e.key.toLowerCase() === "s"){ e.preventDefault(); downloadPdf(); }
+  else if (e.key === "Escape"){ if (textMode) setTextMode(false); if (sigModal.classList.contains("show")) sigModal.classList.remove("show"); }
+});
 
 // Re-fit on resize
 let rT;

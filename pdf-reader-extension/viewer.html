@@ -20,6 +20,13 @@
     <button class="btn primary" id="openBtn">Open PDF</button>
     <span class="title" id="docTitle">No document</span>
     <div class="spacer"></div>
+    <div class="findbar" role="search">
+      <span class="find-ico" aria-hidden="true">🔍</span>
+      <input id="findInput" placeholder="Find in document" title="Find (Ctrl/⌘+F). Enter: next, Shift+Enter: previous" autocomplete="off" />
+      <span class="find-count" id="findCount" aria-live="polite"></span>
+      <button class="find-nav" id="findPrev" title="Previous match (Shift+Enter)">‹</button>
+      <button class="find-nav" id="findNext" title="Next match (Enter)">›</button>
+    </div>
     <div class="pageind">
       <input id="pageInput" value="–" /> <span class="of">/</span> <span id="pageCount">–</span>
     </div>
@@ -28,8 +35,9 @@
     <button class="btn icon" id="zoomIn" title="Zoom in">+</button>
     <button class="btn" id="fitWidth" title="Fit width">Fit</button>
     <button class="btn" id="themeBtn" title="Switch theme">🎨 <span id="themeName">Sprout</span></button>
+    <button class="btn" id="textBtn" title="Add text: click on the page where you want to type (Esc to stop)">𝐓 Text</button>
     <button class="btn" id="signBtn" title="Add signature">✍️ Sign</button>
-    <button class="btn primary" id="saveBtn" title="Download signed PDF" style="display:none">⬇ Save signed</button>
+    <button class="btn primary" id="saveBtn" title="Download the PDF with your text and signatures (Ctrl/⌘+S)" style="display:none">⬇ Download</button>
   </div>
 
   <div class="body">
@@ -87,7 +95,7 @@
           <span class="ff" data-font="Sig Classic">Classic</span>
         </div>
       </div>
-      <div class="modal-hint">After adding, drag to position and drag the green dot to resize. Then click <strong>Save signed</strong>.</div>
+      <div class="modal-hint">After adding, drag to position and drag the green dot to resize. Then click <strong>Download</strong>.</div>
       <div class="modal-actions">
         <button class="btn" id="sigCancel">Cancel</button>
         <button class="btn primary" id="sigAdd">Add to page</button>
