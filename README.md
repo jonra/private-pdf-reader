@@ -114,9 +114,9 @@ Releases are built by GitHub Actions ([`.github/workflows/release.yml`](.github/
 1. Bump `version` in `pdf-reader-extension/manifest.json` and the zip name in the
    **Download** link above.
 2. Commit, then push an annotated tag that matches the version. The tag message
-   becomes the release notes:
+   becomes the release notes (`--cleanup=verbatim` keeps Markdown `#` headings):
    ```bash
-   git tag -a v1.2.0 -m "What changed"
+   git tag -a --cleanup=verbatim v1.2.0 -m "What changed"
    git push origin main v1.2.0
    ```
 
