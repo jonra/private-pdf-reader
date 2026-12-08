@@ -1,0 +1,57 @@
+name: Release
+
+# Push a tag like v1.2.0 to build the extension zip and publish a GitHub release.
+# The tag must match "version" in pdf-reader-extension/manifest.json.
+# The annotated tag's message becomes the top of the release notes.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check tag matches manifest version
+        id: version
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="$(jq -r .version pdf-reader-extension/manifest.json)"
+          if [ "v${VERSION}" != "${TAG}" ]; then
+            echo "::error::Tag ${TAG} does not match manifest version ${VERSION}"
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build zip
+        run: |
+          ZIP="private-pdf-reader-${{ steps.version.outputs.version }}.zip"
+          git archive --format=zip --prefix=private-pdf-reader/ -o "$ZIP" "HEAD:pdf-reader-extension"
+          unzip -l "$ZIP"
+          echo "ZIP=$ZIP" >> "$GITHUB_ENV"
+
+      - name: Write release notes
+        run: |
+          # actions/checkout can drop the annotated tag object; fetch it explicitly
+          git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          MSG="$(git tag -l --format='%(contents)' "${GITHUB_REF_NAME}")"
+          {
+            if [ -n "$MSG" ]; then printf '%s\n\n' "$MSG"; fi
+            echo "**Install:** download \`${ZIP}\`, unzip it, open \`chrome://extensions\`, turn on **Developer mode**, click **Load unpacked** and select the \`private-pdf-reader\` folder. To update an existing install, replace the folder's contents and click the reload icon on the extension's card. See the [README](https://github.com/${GITHUB_REPOSITORY}#install) for details."
+          } > notes.md
+          cat notes.md
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" "$ZIP" \
+            --title "Private PDF Reader ${{ steps.version.outputs.version }}" \
+            --notes-file notes.md \
+            --verify-tag

@@ -24,7 +24,7 @@ pdf-lib are bundled with the extension, and every PDF is processed in your brows
 
 No git or build tools needed.
 
-1. Download **[private-pdf-reader-1.0.0.zip](https://github.com/jonra/private-pdf-reader/releases/latest/download/private-pdf-reader-1.0.0.zip)**
+1. Download **[private-pdf-reader-1.1.0.zip](https://github.com/jonra/private-pdf-reader/releases/latest/download/private-pdf-reader-1.1.0.zip)**
    from the [latest release](https://github.com/jonra/private-pdf-reader/releases/latest).
 2. Unzip it. You get a folder called `private-pdf-reader`.
    Keep it somewhere permanent, because Chrome loads the extension from that folder.
@@ -106,6 +106,22 @@ pdf-reader-extension/
 - Fillable forms (AcroForm/XFA) are displayed but cannot be filled in.
 - The UI fonts fall back to system fonts to keep the package small. Only the
   signature fonts are bundled.
+
+## Releasing
+
+Releases are built by GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)):
+
+1. Bump `version` in `pdf-reader-extension/manifest.json` and the zip name in the
+   **Download** link above.
+2. Commit, then push an annotated tag that matches the version. The tag message
+   becomes the release notes:
+   ```bash
+   git tag -a v1.2.0 -m "What changed"
+   git push origin main v1.2.0
+   ```
+
+The workflow checks the tag against the manifest, zips the extension folder as
+`private-pdf-reader-<version>.zip` and publishes the release.
 
 ## Packaging for the Chrome Web Store
 
